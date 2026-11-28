@@ -11,7 +11,9 @@
 <header class="top"><div><div class="eyebrow">OFFICIAL RESULTS MONITOR · TAIWAN 2026</div><h1 class="title">2026 六都首長開票戰情室</h1><div class="sub">六都候選人得票、領先差距與更新狀態</div></div><div class="status" id="status"><i class="dot"></i><span>尚未連接官方資料</span></div></header>
 <section class="bar"><div><div class="small">資料狀態</div><strong id="lastUpdate">尚未取得官方即時票數</strong><div class="small" id="progressNote">不顯示推測或模擬票數</div></div><div class="actions"><button id="refresh">立即更新</button><button id="pause">暫停自動更新</button></div></section>
 <section class="grid" id="cities"></section>
-<section class="foot"><b>資料來源與更新說明</b><p>官方來源：<a href="https://vote.cec.gov.tw/2026-local/zh-TW/indexM.html" target="_blank" rel="noopener">中央選舉委員會 115 年地方公職人員選舉計票資訊</a>。</p><p>預設每 30 秒檢查一次資料服務。只有取得並成功解析官方資料後，才會顯示票數及領先者；未連接、資料格式不符或官方服務無回應時，會明確顯示狀態，不會以舊新聞或手動假資料冒充即時開票。</p><p class="small">注意：本專案目前提供可部署的前端與資料代理範本。中選會行動版查詢頁是 JavaScript 動態頁面，公開頁面本身未提供可直接確認的即時 JSON API；正式上線前仍須將官方實際資料請求網址與欄位映射填入 Worker 設定。</p></section>
+<section class="foot"><b>資料來源與更新說明</b><p>官方來源：<a href="https://vote.cec.gov.tw/2026-local/zh-TW/indexM.html" target="_blank" rel="noopener">中央選舉委員會 115 年地方公職人員選舉計票資訊</a>。</p><p>預設每 30 秒檢查一次資料服務。只有取得並成功解析官方資料後，才會顯示票數及領先者；未連接、資料格式不符或官方服務無回應時，會明確顯示狀態，不會以舊新聞或手動假資料冒充即時開票。</p><p class="small">本網站透過 Cloudflare Worker 擷取中選會公開結果頁面。
+  網站每 30 秒檢查一次資料，實際資料更新頻率以中選會官方頁面標示為準。
+  各市候選人票數及投票所回報數均以官方來源為準。 Worker 設定。</p></section>
 </main>
 <script>
 // 將部署後的 Cloudflare Worker URL 填入此處，例如 https://cec-feed.example.workers.dev
@@ -27,7 +29,56 @@ function render(data){const records=data.cities||data;root.innerHTML=cities.map(
   (${item.stationReportingRate ?? 0}%)
 </div>
 <div class="small">官方資料時間：${esc(item.sourceUpdatedAt || '尚未提供')}</div></article>`}).join('');}
-async function update(){const status=document.getElementById('status'),last=document.getElementById('lastUpdate');if(!API_URL){status.innerHTML='<i class="dot"></i><span>尚未設定官方資料介接</span>';last.textContent='等待設定官方資料 API';return;}try{const r=await fetch(API_URL,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const data=await r.json();if(!data||(!data.cities&&!Array.isArray(data)))throw new Error('資料格式不符');render(data);const t=data.updatedAt?new Date(data.updatedAt):new Date();status.innerHTML='<i class="dot" style="background:var(--green)"></i><span>官方資料連線正常</span>';last.textContent='最後成功更新：'+t.toLocaleString('zh-TW');document.getElementById('progressNote').textContent='自動更新間隔 30 秒；資料時間以來源回傳為準';}catch(e){status.innerHTML='<i class="dot"></i><span>官方資料連線失敗</span>';last.innerHTML='<span class="error">更新失敗：'+esc(e.message)+'</span>';document.getElementById('progressNote').textContent='保留最後成功資料；請檢查官方來源或代理服務。';}}
+async function update(){ const status = document.getElementById('status');
+  const last = document.getElementById('lastUpdate');
+  const note = document.getElementById('progressNote');
+
+  if(!API_URL){
+    status.innerHTML='<i class="dot"></i><span>尚未設定資料介接</span>';
+    last.textContent='等待設定官方資料 API';
+    return;
+  }
+
+  try{
+    const r = await fetch(API_URL,{cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+
+    const data = await r.json();
+
+    if(!data || !data.cities || typeof data.cities !== 'object'){
+      throw new Error('Worker 回傳格式不符');
+    }
+
+    if(data.status === 'error'){
+      throw new Error('六市資料均無法取得');
+    }
+
+    render(data);
+
+    const cityItems = Object.values(data.cities);
+    const sourceTimes = [...new Set(
+      cityItems.map(x=>x.sourceUpdatedAt).filter(Boolean)
+    )];
+
+    status.innerHTML = data.status === 'ok'
+      ? '<i class="dot" style="background:var(--green)"></i><span>六市官方資料連線正常</span>'
+      : '<i class="dot" style="background:var(--amber)"></i><span>部分城市資料未取得</span>';
+
+    last.textContent = sourceTimes.length
+      ? '中選會資料時間：' + sourceTimes.join('、')
+      : '尚未取得官方資料時間';
+
+    const errorCount = Object.keys(data.errors || {}).length;
+    note.textContent =
+      '最近檢查：' + new Date(data.fetchedAt).toLocaleTimeString('zh-TW') +
+      '；30 秒重新檢查一次；資料來源每分鐘更新' +
+      (errorCount ? '；有 ' + errorCount + ' 個城市讀取失敗' : '');
+
+  }catch(e){
+    status.innerHTML='<i class="dot"></i><span>資料連線失敗</span>';
+    last.innerHTML='<span class="error">更新失敗：'+esc(e.message)+'</span>';
+    note.textContent='請確認 Worker 是否正常運作；保留最後一次成功顯示的資料。';
+  }}
 function start(){if(timer)clearInterval(timer);timer=setInterval(()=>{if(!paused)update()},INTERVAL_MS)}
 document.getElementById('refresh').onclick=update;document.getElementById('pause').onclick=()=>{paused=!paused;document.getElementById('pause').textContent=paused?'恢復自動更新':'暫停自動更新'};
 renderEmpty();update();start();
